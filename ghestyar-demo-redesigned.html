@@ -2102,6 +2102,209 @@ manageInstallments=function(){
   };
 })();
 
+
+/* ===== In-person purchase workflow v1: seller creates, buyer confirms ===== */
+(function(){
+  if(!Array.isArray(db.orders)) db.orders=[];
+  const oldTitles=orderTitles;
+  Object.assign(orderTitles,{
+    awaiting_customer:'در انتظار تأیید خریدار',
+    customer_accepted:'تأیید خریدار · در انتظار فروشگاه',
+    ready_for_pickup:'آماده تحویل حضوری'
+  });
+
+  function buyerOrders(){return db.orders.filter(o=>o.personId===buyerKey()).slice().reverse();}
+  function orderTone(st){return ['rejected','cancelled'].includes(st)?'bad':['delivered','active','finished','paid_cash'].includes(st)?'ok':'warn';}
+  function inPersonSteps(o){
+    const steps=[
+      ['درخواست توسط فروشگاه ثبت شد',true],
+      ['خریدار شرایط را تأیید کرد',['customer_accepted','approved','active','paid_cash','ready_for_pickup','delivered'].includes(o.status)],
+      ['شرایط خرید توسط فروشگاه نهایی شد',['approved','active','paid_cash','ready_for_pickup','delivered'].includes(o.status)],
+      ['کالا برای تحویل آماده شد',['ready_for_pickup','delivered'].includes(o.status)],
+      ['تحویل حضوری کالا تأیید شد',o.status==='delivered']
+    ];
+    return '<div class="ip-timeline">'+steps.map(([t,done])=>'<div class="ip-step '+(done?'done':'')+'"><i>'+(done?'✓':'·')+'</i><span>'+t+'</span></div>').join('')+'</div>';
+  }
+  function buyerOrdersPage(){
+    const os=buyerOrders();
+    const heart='<a class="ip-heart-link" href="#/match?tab=favorites" title="علاقه‌مندی‌ها" aria-label="علاقه‌مندی‌ها">♡ <small>علاقه‌مندی‌ها</small></a>';
+    return '<div class="pd-head"><div><h2>خریدهای من</h2><p>درخواست‌های نقدی و اقساطی و مراحل خرید حضوری</p></div>'+heart+'</div>'+
+      (os.length?'<div class="ip-order-list">'+os.map(o=>'<article class="pd-card ip-order-card"><div class="ip-order-top"><div><b>'+esc(o.id)+'</b><small>'+esc(shop(o.storeId)?.name||'')+' · '+fdate(o.createdAt)+'</small></div>'+status(orderTitles[o.status]||o.status,orderTone(o.status))+'</div><div class="ip-order-product">'+o.items.map(i=>'<span>'+esc(i.name)+' × '+num(i.qty)+'</span>').join('، ')+'</div><div class="ip-order-meta"><span>روش خرید <b>'+(o.kind==='cash'?'نقدی':'اقساطی · '+esc(names[o.method]||''))+'</b></span><span>مبلغ <b>'+cash(o.quote?.total||o.amount)+'</b></span></div><div class="ip-order-actions"><a class="btn outline tiny" href="#/order/'+encodeURIComponent(o.id)+'">جزئیات و تأیید</a>'+(o.status==='awaiting_customer'?'<span class="fine">منتظر اقدام شما</span>':'')+'</div></article>').join('')+'</div>':'<div class="empty"><b>هنوز خریدی برایت ثبت نشده است</b>فروشنده پس از ثبت درخواست خرید حضوری، آن را برای تأیید در این بخش نمایش می‌دهد.</div>');
+  }
+  dashRequests=buyerOrdersPage;
+  dashFavorites=function(){
+    const fav=db.favorites.map(product).filter(Boolean);
+    return '<div class="pd-head"><h2>علاقه‌مندی‌ها</h2><p>کالاهایی که با آیکون قلب ذخیره کرده‌ای</p><a class="btn outline tiny" href="#/match?tab=requests">بازگشت به خریدهای من</a></div>'+
+      (fav.length?'<div class="grid2">'+fav.map(p=>'<div>'+cardProduct(p)+'<div style="margin-top:8px">'+btn('حذف از علاقه‌مندی‌ها','favToggle','outline tiny full',`data-id="${p.id}"`)+'</div></div>').join('')+'</div>':'<div class="empty"><b>هنوز کالایی به علاقه‌مندی‌ها اضافه نکرده‌ای</b>در صفحه کالاها روی آیکون قلب بزن.</div>');
+  };
+  dashShell=function(tab,inner){
+    const alerts=buildNotices().filter(n=>n.type==='bad'||n.type==='warn').length;
+    const groups=[
+      ['خرید و پیگیری',[['requests','خریدهای من'],['installments','پرداخت‌ها و اقساط']]],
+      ['حساب کاربری',[['notices','اعلان‌ها'],['account','حساب کاربری']]]
+    ];
+    const menu=groups.map(([label,items])=>'<div class="ux-nav-group"><small>'+label+'</small>'+items.map(([k,t])=>'<div class="ip-nav-row"><a href="#/match?tab='+k+'" class="'+(tab===k?'active':'')+'">'+t+(k==='notices'&&alerts?' <b class="ux-count">'+num(alerts)+'</b>':'')+'</a>'+(k==='requests'?'<a class="ip-heart-icon" href="#/match?tab=favorites" title="علاقه‌مندی‌ها" aria-label="علاقه‌مندی‌ها">♡</a>':'')+'</div>').join('')+'</div>').join('');
+    return '<div class="wrap pd-layout ux-buyer-layout"><aside class="panel pd-side ux-buyer-side"><div class="ux-side-title"><b>حساب من</b><small>مدیریت خرید و پرداخت حضوری</small></div><nav aria-label="منوی حساب کاربری">'+menu+'</nav><a class="ux-back-store" href="#/catalog">مشاهده کالاها ←</a></aside><section class="pd-main">'+inner+'</section></div>';
+  };
+  const oldMatch=matchPage;
+  matchPage=function(){
+    const q=new URLSearchParams(decodeURIComponent((location.hash||'').slice(1)).split('?')[1]||'');
+    const tab=q.get('tab')||'requests';
+    if(tab==='favorites') return dashShell('requests',dashFavorites());
+    if(tab==='requests') return dashShell(tab,dashRequests());
+    if(tab==='installments') return dashShell(tab,manageInstallments());
+    if(tab==='notices') return dashShell(tab,dashNotices());
+    if(tab==='account') return dashShell(tab,dashAccount());
+    return dashShell('requests',dashRequests());
+  };
+
+  function sellerCreatePage(){
+    const st=shop(db.merchantStore),products=db.products.filter(p=>p.storeId===st.id&&p.stock>0);
+    return '<div class="seller-header"><div><span class="eyebrow">ثبت خرید در شعبه</span><h1>ایجاد درخواست خرید حضوری</h1><p class="muted small">فروشنده اطلاعات کالا و خریدار را ثبت می‌کند؛ درخواست برای تأیید به پنل خریدار می‌رود.</p></div></div>'+
+    '<form id="merchantCreateRequestForm" class="panel pad ip-create-form"><div class="fieldgrid">'+
+    '<div class="field"><label>خریدار</label><select class="select" name="buyerId" required>'+people.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' · '+esc(p.phone||'')+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label>کالا</label><select class="select" name="productId" required>'+products.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' · '+cash(p.price)+' · موجودی '+num(p.stock)+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label>تعداد</label><input class="input" name="qty" type="number" min="1" value="1" required></div>'+
+    '<div class="field"><label>روش خرید</label><select class="select" name="kind"><option value="cash">نقدی</option><option value="installment">اقساطی</option></select></div>'+
+    '<div class="field"><label>روش اقساط</label><select class="select" name="method">'+enabled(st).map(m=>'<option value="'+esc(m.id)+'">'+esc(names[m.id])+'</option>').join('')+'</select></div>'+
+    '<div class="field"><label>تعداد اقساط</label><select class="select" name="months">'+[...new Set(enabled(st).flatMap(m=>m.months))].sort((a,b)=>a-b).map(m=>'<option value="'+m+'">'+num(m)+' ماه</option>').join('')+'</select></div>'+
+    '<div class="field"><label>پیش‌پرداخت (تومان)</label><input class="input money-input" name="downAmount" inputmode="numeric" placeholder="برای خرید نقدی خالی بگذار"></div>'+
+    '<div class="field"><label>یادداشت برای خریدار</label><input class="input" name="note" maxlength="250" placeholder="مثلاً رنگ، مدل یا توضیح توافق‌شده"></div>'+
+    '</div><div class="note">ثبت درخواست به معنی پرداخت یا ایجاد قرارداد قطعی نیست. ابتدا خریدار باید کالا، مبلغ و روش پرداخت را تأیید کند.</div><div class="more-actions" style="margin-top:16px"><button class="btn primary" type="submit">ارسال درخواست برای خریدار</button><a class="btn outline" href="#/merchant/requests">بازگشت به درخواست‌ها</a></div></form>';
+  }
+  const oldMerchantPage=merchantPage;
+  merchantPage=function(path){
+    if(path==='merchant/new-request') return sellerCreatePage();
+    const html=oldMerchantPage(path);
+    if(path==='merchant'){
+      const st=shop(db.merchantStore),orders=db.orders.filter(o=>o.storeId===st.id),pending=orders.filter(o=>o.status==='awaiting_customer').length,accepted=orders.filter(o=>o.status==='customer_accepted').length,ready=orders.filter(o=>o.status==='ready_for_pickup').length;
+      return html.replace('<div class="stats">','<div class="stats"><div class="stat"><small>منتظر تأیید خریدار</small><strong>'+num(pending)+'</strong></div><div class="stat"><small>تأییدشده توسط خریدار</small><strong>'+num(accepted)+'</strong></div><div class="stat"><small>آماده تحویل حضوری</small><strong>'+num(ready)+'</strong></div>');
+    }
+    if(path==='merchant/requests'){
+      const st=shop(db.merchantStore),orders=db.orders.filter(o=>o.storeId===st.id).slice().reverse();
+      return '<div class="seller-header"><div><span class="eyebrow">فروش و مشتریان</span><h1>درخواست‌های خرید حضوری</h1><p class="muted small">همه درخواست‌ها از ثبت تا تحویل حضوری</p></div><a class="btn primary" href="#/merchant/new-request">＋ ثبت خرید جدید</a></div>'+
+      (orders.length?'<div class="panel pad table-wrap"><table class="table"><thead><tr><th>شماره</th><th>خریدار</th><th>کالا</th><th>روش</th><th>مبلغ</th><th>وضعیت</th><th></th></tr></thead><tbody>'+orders.map(o=>'<tr><td>'+esc(o.id)+'</td><td>'+esc(o.buyer.name)+'</td><td>'+esc(o.items.map(i=>i.name).join('، '))+'</td><td>'+(o.kind==='cash'?'نقدی':'اقساطی')+'</td><td>'+cash(o.quote?.total||o.amount)+'</td><td>'+status(orderTitles[o.status]||o.status,orderTone(o.status))+'</td><td><a class="btn outline tiny" href="#/merchant/order/'+encodeURIComponent(o.id)+'">پرونده</a></td></tr>').join('')+'</tbody></table></div>':'<div class="empty"><b>درخواستی ثبت نشده است</b>برای شروع، خرید حضوری مشتری را ثبت کن.</div>');
+    }
+    return html;
+  };
+  merchantMenu=function(current){
+    const st=shop(db.merchantStore),pending=db.orders.filter(o=>o.storeId===st.id&&['awaiting_customer','customer_accepted','waiting'].includes(o.status)).length;
+    const groups=[['فروش و مشتریان',[['/merchant','داشبورد','📊'],['/merchant/new-request','ثبت خرید حضوری','＋'],['/merchant/requests','درخواست‌های خرید','🧾']]],['مدیریت فروشگاه',[['/merchant/products','کالاها و موجودی','📦'],['/merchant/rules','شرایط فروش اقساطی','⚙️'],['/merchant/theme','ظاهر فروشگاه','🎨']]]];
+    return '<aside class="panel seller-menu ux-seller-menu"><div class="sm-brand"><span class="sm-logo">'+st.icon+'</span><div><small>پنل فروشنده</small><b>'+esc(st.name)+'</b></div></div>'+groups.map(([label,items])=>'<div class="ux-nav-group"><small>'+label+'</small>'+items.map(([url,title,ico])=>'<a class="'+(current===url?'active':'')+'" href="#'+url+'"><span class="mi">'+ico+'</span><span class="ux-menu-label">'+title+'</span>'+(url==='/merchant/requests'&&pending?'<b class="ux-count">'+num(pending)+'</b>':'')+'</a>').join('')+'</div>').join('')+'<div class="sm-foot"><a href="#/store/'+st.id+'">مشاهده فروشگاه</a><a href="#/">بازگشت به قسط‌یار</a></div></aside>';
+  };
+
+  const oldCustomerAction=customerOrderAction;
+  customerOrderAction=function(o){
+    if(o.status==='awaiting_customer') return '<section class="panel pad ip-confirm-card"><h3>تأیید درخواست خرید حضوری</h3><p>این درخواست را فروشگاه ثبت کرده است. کالا، تعداد، مبلغ و روش پرداخت را بررسی کن.</p><div class="note">با تأیید، درخواست برای ادامه فرایند به فروشگاه برمی‌گردد. هنوز پرداخت یا تحویل انجام نشده است.</div><div class="more-actions">'+btn('تأیید درخواست','buyerAcceptInPerson','primary',`data-id="${o.id}"`)+btn('رد درخواست','buyerRejectInPerson','danger',`data-id="${o.id}"`)+'</div></section>';
+    if(o.status==='customer_accepted') return '<section class="panel pad"><h3>در انتظار اقدام فروشگاه</h3><p>درخواست را تأیید کرده‌ای. فروشگاه باید شرایط نهایی را ثبت کند.</p></section>';
+    if(o.status==='ready_for_pickup') return '<section class="panel pad"><h3>کالا آماده تحویل حضوری است</h3><p>به شعبه فروشگاه مراجعه کن و پس از دریافت کالا، تحویل را در سامانه تأیید کن.</p>'+btn('تأیید دریافت کالا','buyerConfirmPickup','primary',`data-id="${o.id}"`)+'</section>';
+    return oldCustomerAction(o);
+  };
+  const oldMerchantAction=merchantOrderAction;
+  merchantOrderAction=function(o){
+    if(o.status==='awaiting_customer') return '<section class="panel pad"><h3>منتظر تأیید خریدار</h3><p>تا پیش از تأیید خریدار، فروشگاه نباید کالا را تحویل دهد یا قرارداد را قطعی کند.</p></section>';
+    if(o.status==='customer_accepted'&&o.kind==='cash') return '<section class="panel pad"><h3>ثبت دریافت وجه نقدی</h3><p>پس از دریافت مبلغ در صندوق فروشگاه، آن را ثبت کن.</p>'+btn('ثبت دریافت وجه نقدی','sellerCashReceived','primary',`data-id="${o.id}"`)+'</section>';
+    if(o.status==='customer_accepted'&&o.kind==='installment') return '<section class="panel pad"><h3>بررسی و نهایی‌سازی درخواست اقساطی</h3><p>پس از بررسی مدارک و شرایط، درخواست را برای پذیرش قرارداد آماده کن.</p>'+btn('تأیید فروشگاه و ارسال قرارداد','sellerApproveInPerson','primary',`data-id="${o.id}"`)+'</section>';
+    if(['active','paid_cash'].includes(o.status)) return '<section class="panel pad"><h3>آماده‌سازی و تحویل حضوری</h3><p>پس از آماده‌شدن کالا در شعبه، وضعیت را به خریدار اعلام کن.</p>'+btn('ثبت آماده‌بودن کالا برای تحویل','sellerMarkReady','primary',`data-id="${o.id}"`)+'</section>';
+    if(o.status==='ready_for_pickup') return '<section class="panel pad"><h3>منتظر تأیید دریافت خریدار</h3><p>خریدار پس از مراجعه به شعبه، دریافت کالا را تأیید می‌کند.</p></section>';
+    return oldMerchantAction(o);
+  };
+
+  const oldOrderPage=orderPage;
+  orderPage=function(id,merchant=false){
+    let html=oldOrderPage(id,merchant),o=safeOrder(id);
+    if(!o||html.includes('این سفارش پیدا نشد')) return html;
+    html=html.replace(/<a class="btn outline" href="#\/tracking\/[^"]*">پیگیری ارسال<\/a>/g,'');
+    html=html.replace('رهگیری سفارش','پیگیری خرید حضوری').replace('دریافت از فروشگاه','تحویل حضوری از شعبه');
+    const block='<div class="panel pad ip-progress-card" style="margin-top:16px"><h3>مراحل خرید حضوری</h3>'+inPersonSteps(o)+'</div>';
+    return html.replace('<section>', '<section>'+block);
+  };
+
+  const oldProcess=processAction;
+  processAction=function(action,el){
+    const id=el.dataset.id;
+    if(action==='buyerAcceptInPerson'){
+      const o=safeOrder(id);if(!o||o.personId!==buyerKey()||o.status!=='awaiting_customer')throw Error('این درخواست دیگر قابل تأیید نیست');
+      for(const item of o.items){const p=product(item.id);if(!p||p.stock<item.qty)throw Error('موجودی کالا برای این درخواست کافی نیست');}
+      o.items.forEach(item=>{const p=product(item.id);p.stock-=item.qty;});
+      o.status='customer_accepted';orderLog(o,'خریدار درخواست خرید حضوری و شرایط نمایش‌داده‌شده را تأیید کرد.');return render();
+    }
+    if(action==='buyerRejectInPerson'){
+      const o=safeOrder(id);if(!o||o.personId!==buyerKey()||o.status!=='awaiting_customer')throw Error('این درخواست قابل رد نیست');
+      o.status='rejected';orderLog(o,'خریدار درخواست خرید حضوری را نپذیرفت.');return render();
+    }
+    if(action==='sellerCashReceived'){
+      const o=safeOrder(id);if(!o||o.storeId!==db.merchantStore||o.status!=='customer_accepted'||o.kind!=='cash')throw Error('ثبت دریافت وجه در این مرحله مجاز نیست');
+      o.status='paid_cash';orderLog(o,'فروشگاه دریافت وجه نقدی را ثبت کرد.');return render();
+    }
+    if(action==='sellerApproveInPerson'){
+      const o=safeOrder(id);if(!o||o.storeId!==db.merchantStore||o.status!=='customer_accepted'||o.kind!=='installment')throw Error('این درخواست در وضعیت قابل تأیید نیست');
+      const gate=requireGate(o);if(gate)throw Error(gate);
+      if(detect(o.methodSnapshot,o.buyer,o.precheck,o.amount).type==='bad')throw Error('شرایط اعتباری با روش فروش سازگار نیست');
+      o.status='approved';orderLog(o,'فروشگاه شرایط را بررسی و قرارداد را برای پذیرش نهایی خریدار ارسال کرد.');return render();
+    }
+    if(action==='sellerMarkReady'){
+      const o=safeOrder(id);if(!o||o.storeId!==db.merchantStore||!['active','paid_cash'].includes(o.status))throw Error('این سفارش هنوز آماده تحویل نیست');
+      o.status='ready_for_pickup';orderLog(o,'فروشگاه آماده‌بودن کالا برای تحویل حضوری را ثبت کرد.');return render();
+    }
+    if(action==='buyerConfirmPickup'){
+      const o=safeOrder(id);if(!o||o.personId!==buyerKey()||o.status!=='ready_for_pickup')throw Error('تأیید تحویل در این مرحله مجاز نیست');
+      o.status='delivered';o.deliveredAt=now();orderLog(o,'خریدار دریافت حضوری کالا را تأیید کرد.');return render();
+    }
+    if(action==='favToggle'&&location.hash.includes('/match?tab=favorites')){const result=oldProcess(action,el);return result;}
+    return oldProcess(action,el);
+  };
+
+  document.addEventListener('submit',function(e){
+    const f=e.target;if(f.id!=='merchantCreateRequestForm')return;
+    e.preventDefault();
+    try{
+      const d=new FormData(f),st=shop(db.merchantStore),buyer=people.find(p=>p.id===String(d.get('buyerId'))),p=product(String(d.get('productId'))),qty=Number(d.get('qty')),kind=String(d.get('kind')),method=String(d.get('method')),note=String(d.get('note')||'').trim();
+      if(!buyer||!p||p.storeId!==st.id)throw Error('خریدار یا کالای انتخاب‌شده معتبر نیست');
+      if(!Number.isInteger(qty)||qty<1||qty>p.stock)throw Error('تعداد انتخاب‌شده از موجودی بیشتر است');
+      if(!['cash','installment'].includes(kind))throw Error('روش خرید معتبر نیست');
+      const amount=p.price*qty;let m=null,q=null,pre=null;
+      if(kind==='installment'){
+        m=getMethod(st,method);if(!m)throw Error('روش اقساطی انتخاب‌شده فعال نیست');
+        const months=Number(d.get('months')),down=Number(digits(d.get('downAmount')));
+        q=quote(amount,st,m,months,down);
+        pre=validLead(st.id,m.id);
+        const assessment=detect(m,buyer,pre,amount);
+        if(assessment.type==='bad')throw Error('اطلاعات اعتباری نمونه با این روش فروش سازگار نیست');
+      }
+      const o={id:'GY-'+db.next++,personId:buyer.id,storeId:st.id,kind,method:m?.id||'',methodSnapshot:m?cp(m):null,storeMinDown:st.minDown,storePlans:cp(st.plans),buyer:cp(buyer),amount,quote:q,precheck:pre?cp(pre):null,items:[{id:p.id,name:p.name,qty,price:p.price}],shipping:{city:st.city||'—',mode:'pickup',address:''},status:'awaiting_customer',createdAt:now(),sellerNote:note,bankApproved:false,goldApproved:false,chequeApproved:false,installments:[],history:[{at:now(),text:'فروشگاه درخواست خرید حضوری را ثبت و برای تأیید خریدار ارسال کرد.'}]};
+      db.orders.push(o);save();notify('درخواست خرید برای تأیید خریدار ارسال شد');go('/merchant/requests');
+    }catch(err){notify(err.message||'ثبت درخواست انجام نشد');}
+  });
+
+  const oldAdminPage=adminPage;
+  adminPage=function(){
+    const os=db.orders.slice().reverse(),awaiting=os.filter(o=>o.status==='awaiting_customer').length,accepted=os.filter(o=>o.status==='customer_accepted').length,ready=os.filter(o=>o.status==='ready_for_pickup').length;
+    const base=oldAdminPage();
+    const overview='<section class="panel pad" style="margin-top:16px"><h3>نظارت بر چرخه خرید حضوری</h3><div class="stats"><div class="stat"><small>منتظر تأیید خریدار</small><strong>'+num(awaiting)+'</strong></div><div class="stat"><small>تأییدشده توسط خریدار</small><strong>'+num(accepted)+'</strong></div><div class="stat"><small>آماده تحویل حضوری</small><strong>'+num(ready)+'</strong></div><div class="stat"><small>تحویل‌شده</small><strong>'+num(os.filter(o=>o.status==='delivered').length)+'</strong></div></div><div class="table-wrap"><table class="table"><thead><tr><th>درخواست</th><th>فروشگاه</th><th>خریدار</th><th>وضعیت</th><th>مبلغ</th></tr></thead><tbody>'+os.slice(0,12).map(o=>'<tr><td>'+esc(o.id)+'</td><td>'+esc(shop(o.storeId)?.name||'')+'</td><td>'+esc(o.buyer?.name||'')+'</td><td>'+esc(orderTitles[o.status]||o.status)+'</td><td>'+cash(o.quote?.total||o.amount)+'</td></tr>').join('')+'</tbody></table></div></section>';
+    return base.replace('<div class="panel pad" style="margin-top:16px"><h3>ابزارهای سریع</h3>',overview+'<div class="panel pad" style="margin-top:16px"><h3>ابزارهای سریع</h3>');
+  };
+
+  const oldRender=render;
+  render=function(){
+    const raw=decodeURIComponent((location.hash||'#/').slice(1)),[path]=raw.split('?');
+    if(path==='/tracking') {const id=raw.split('/')[2];$('#app').innerHTML=shell('order','<div class="wrap section"><div class="empty"><b>خرید قسط‌یار ارسال پستی ندارد</b>برای پیگیری، به پرونده خرید حضوری مراجعه کن.</div></div>');return;}
+    return oldRender();
+  };
+
+  /* Keep all fulfillment language consistent with store pickup, not shipping. */
+  const oldTracking=trackingPage;
+  trackingPage=function(id){
+    const o=safeOrder(id);if(!o)return emptyPage('خرید پیدا نشد');
+    return '<div class="wrap section"><div class="section-title"><div><span class="eyebrow">پیگیری خرید حضوری</span><h1>وضعیت مراجعه به شعبه</h1><p>'+esc(shop(o.storeId).name)+'</p></div>'+status(orderTitles[o.status]||o.status,orderTone(o.status))+'</div><div class="panel pad"><h3>مراحل خرید</h3>'+inPersonSteps(o)+'<p class="note">قسط‌یار در این فرایند ارسال پستی یا پیک را مدیریت نمی‌کند؛ تحویل کالا در شعبه فروشگاه انجام می‌شود.</p><a class="btn outline" href="#/order/'+encodeURIComponent(id)+'">بازگشت به پرونده خرید</a></div></div>';
+  };
+})();
+<style>
+/* In-person purchase interface */
+.ip-nav-row{display:flex;align-items:center;gap:6px}.ip-nav-row>a:first-child{flex:1}.ip-heart-icon,.ip-heart-link{display:inline-flex;align-items:center;justify-content:center;color:#d34d67;font-size:23px;text-decoration:none}.ip-heart-icon{width:34px;height:34px;border-radius:10px;background:#fff1f3}.ip-heart-link{gap:7px;padding:6px 12px;border:1px solid #f0d5dc;border-radius:11px;font-size:19px}.ip-heart-link small{font-size:11px;color:var(--ink)}.ip-order-list{display:grid;gap:12px}.ip-order-card{padding:17px}.ip-order-top,.ip-order-meta,.ip-order-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ip-order-top small{display:block;color:var(--muted);font-size:11px}.ip-order-product{padding:13px 0;color:var(--muted)}.ip-order-meta{font-size:12px;padding:10px 0;border-top:1px solid var(--line)}.ip-order-meta span{color:var(--muted)}.ip-order-meta b{color:var(--ink)}.ip-timeline{display:grid;gap:10px;margin:14px 0}.ip-step{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}.ip-step i{width:23px;height:23px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;font-style:normal}.ip-step.done{color:var(--green);font-weight:700}.ip-step.done i{background:var(--soft);border-color:var(--green)}.ip-create-form{max-width:850px}.ip-confirm-card{border-color:#bdd6e5}
+@media(max-width:700px){.ip-order-top,.ip-order-meta{align-items:flex-start}.ip-order-actions{justify-content:flex-start}.ip-heart-link small{display:none}.ip-create-form .fieldgrid{grid-template-columns:1fr}}
+</style>
+
 render();
 
 })();
