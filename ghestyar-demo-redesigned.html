@@ -2311,6 +2311,7 @@ manageInstallments=function(){
   const oldRender=render;
   render=function(){
     const raw=decodeURIComponent((location.hash||'#/').slice(1)),[path]=raw.split('?');
+    if(path==='/in-store'){ $('#app').innerHTML=shell('in-store',inStoreInfoPage()); return; }
     if(path==='/tracking') {const id=raw.split('/')[2];$('#app').innerHTML=shell('order','<div class="wrap section"><div class="empty"><b>خرید قسط‌یار ارسال پستی ندارد</b>برای پیگیری، به پرونده خرید حضوری مراجعه کن.</div></div>');return;}
     return oldRender();
   };
