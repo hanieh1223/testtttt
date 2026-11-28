@@ -2299,7 +2299,7 @@ manageInstallments=function(){
   const oldShellInPerson=shell;
   shell=function(page,content){
     let html=oldShellInPerson(page,content);
-    html=html.replace(/href="#\\/cart"/g,'href="#/in-store"').replace('<span class="desktop-label">سبد خرید</span>','<span class="desktop-label">خرید حضوری</span>');
+    html=html.replaceAll('href="#/cart"','href="#/in-store"').replace('<span class="desktop-label">سبد خرید</span>','<span class="desktop-label">خرید حضوری</span>');
     return html;
   };
   const processBeforeInPerson=processAction;
