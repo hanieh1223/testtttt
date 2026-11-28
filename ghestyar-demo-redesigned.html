@@ -2289,6 +2289,25 @@ manageInstallments=function(){
     return base.replace('<div class="panel pad" style="margin-top:16px"><h3>ابزارهای سریع</h3>',overview+'<div class="panel pad" style="margin-top:16px"><h3>ابزارهای سریع</h3>');
   };
 
+
+  /* Public browsing remains available, but purchase initiation is exclusively in-store. */
+  function inStoreInfoPage(){
+    return '<div class="wrap section"><div class="panel pad"><span class="eyebrow">خرید حضوری قسط‌یار</span><h1 style="font-size:25px">خرید از شعب فروشگاه‌های طرف قرارداد</h1><p>در قسط‌یار ثبت نهایی خرید از طریق فروشنده و در محل فروشگاه انجام می‌شود. کالا را انتخاب کن، به شعبه مراجعه کن و فروشنده درخواست را برای تأیید به حساب تو می‌فرستد.</p><div class="more-actions"><a class="btn primary" href="#/stores">مشاهده فروشگاه‌ها و شعب</a><a class="btn outline" href="#/catalog">مشاهده کالاها</a><a class="btn outline" href="#/match?tab=requests">خریدهای من</a></div></div></div>';
+  }
+  cartPage=inStoreInfoPage;
+  checkoutPage=inStoreInfoPage;
+  const oldShellInPerson=shell;
+  shell=function(page,content){
+    let html=oldShellInPerson(page,content);
+    html=html.replace(/href="#\\/cart"/g,'href="#/in-store"').replace('<span class="desktop-label">سبد خرید</span>','<span class="desktop-label">خرید حضوری</span>');
+    return html;
+  };
+  const processBeforeInPerson=processAction;
+  processAction=function(action,el){
+    if(['addCart','checkout','submitCheckout'].includes(action)){notify('ثبت خرید فقط در محل فروشگاه و توسط فروشنده انجام می‌شود.');return go('/in-store');}
+    return processBeforeInPerson(action,el);
+  };
+
   const oldRender=render;
   render=function(){
     const raw=decodeURIComponent((location.hash||'#/').slice(1)),[path]=raw.split('?');
